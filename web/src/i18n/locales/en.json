@@ -102,7 +102,7 @@
       "host+recent": "Host directory + recently observed",
       "manual": "Manual / absent from directory"
     },
-    "externalApiKey": "External API key",
+    "externalApiKey": "External API key (observed)",
     "missing": "Absent from directory / invalid; binding retained",
     "unavailable": "Unavailable / invalid",
     "disabled": "Disabled",

@@ -9,15 +9,21 @@ import (
 )
 
 const (
-	codexRecentLimit      = 1024
-	codexRecentModelLimit = 64
-	codexAPIKeyPrefix     = "codex:apikey:"
+	codexRecentLimit        = 1024
+	codexRecentModelLimit   = 64
+	codexAPIKeyPrefix       = "codex:apikey:"
+	codexAPIKeyMissingPicks = 2
+	codexAPIKeyRetryGrace   = 30 * time.Second
+	codexRecentRetentionTTL = time.Hour
 )
 
 type recentCodexAccount struct {
-	account CodexAuthAccount
-	seq     uint64
-	models  map[string]struct{}
+	account      CodexAuthAccount
+	seq          uint64
+	lastSeen     time.Time
+	missingSince time.Time
+	missedPicks  int
+	models       map[string]struct{}
 }
 
 func (e *recentCodexAccount) addModel(model string) {
@@ -85,10 +91,21 @@ type codexCatalog struct {
 	observeSeq uint64
 	pickCount  uint64
 	lastPick   time.Time
+	now        func() time.Time
 }
 
 func newCodexCatalog() *codexCatalog {
-	return &codexCatalog{recent: make(map[string]*list.Element)}
+	return &codexCatalog{
+		recent: make(map[string]*list.Element),
+		now:    func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (c *codexCatalog) currentTime() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // SetAuthFileLister also works in non-cshared builds; only the executable's C
@@ -106,8 +123,9 @@ func (c *codexCatalog) observe(candidates []SchedulerAuthCandidate) {
 func (c *codexCatalog) observePick(req SchedulerPickRequest) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.currentTime()
 	c.pickCount++
-	c.lastPick = time.Now().UTC()
+	c.lastPick = now
 	c.observeSeq++
 
 	model := strings.ToLower(strings.TrimSpace(req.Model))
@@ -142,6 +160,9 @@ func (c *codexCatalog) observePick(req SchedulerPickRequest) {
 			entry := element.Value.(recentCodexAccount)
 			entry.account = account
 			entry.seq = c.observeSeq
+			entry.lastSeen = now
+			entry.missingSince = time.Time{}
+			entry.missedPicks = 0
 			entry.addModel(model)
 			element.Value = entry
 			c.order.MoveToBack(element)
@@ -153,26 +174,47 @@ func (c *codexCatalog) observePick(req SchedulerPickRequest) {
 			c.order.Remove(oldest)
 		}
 		entry := recentCodexAccount{
-			account: account,
-			seq:     c.observeSeq,
+			account:  account,
+			seq:      c.observeSeq,
+			lastSeen: now,
 		}
 		entry.addModel(model)
 		c.recent[account.ID] = c.order.PushBack(entry)
 	}
 
-	// When a Codex pick for a concrete model runs, any previously observed
-	// candidate for that same model that disappeared from Candidates is stale
-	// (e.g. an edited/deleted external codex-api-key) and can be pruned now.
+	// Host retries omit the just-tried candidate from req.Candidates on the
+	// next attempt. Require sustained absence (multiple misses past the retry
+	// grace window) before pruning an observation on the same model.
 	if codexPick && model != "" {
 		for id, element := range c.recent {
 			if present[id] {
 				continue
 			}
 			entry := element.Value.(recentCodexAccount)
-			if _, seenForModel := entry.models[model]; seenForModel {
+			if _, seenForModel := entry.models[model]; !seenForModel {
+				continue
+			}
+			if entry.missingSince.IsZero() {
+				entry.missingSince = now
+			}
+			entry.missedPicks++
+			if entry.missedPicks >= codexAPIKeyMissingPicks && now.Sub(entry.lastSeen) >= codexAPIKeyRetryGrace {
 				delete(c.recent, id)
 				c.order.Remove(element)
+				continue
 			}
+			element.Value = entry
+		}
+	}
+	c.pruneExpiredLocked(now)
+}
+
+func (c *codexCatalog) pruneExpiredLocked(now time.Time) {
+	for id, element := range c.recent {
+		entry := element.Value.(recentCodexAccount)
+		if !entry.lastSeen.IsZero() && now.Sub(entry.lastSeen) > codexRecentRetentionTTL {
+			delete(c.recent, id)
+			c.order.Remove(element)
 		}
 	}
 }
@@ -194,6 +236,8 @@ func (c *codexCatalog) pruneMissingHostEntries(hostIDs map[string]bool, maxSeq u
 
 func (c *codexCatalog) list() CodexAuthListResponse {
 	c.mu.Lock()
+	now := c.currentTime()
+	c.pruneExpiredLocked(now)
 	lister := c.lister
 	snapshotSeq := c.observeSeq
 	diagnostics := BindingDiagnostics{

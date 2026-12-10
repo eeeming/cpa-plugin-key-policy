@@ -102,7 +102,7 @@
       "host+recent": "宿主目录及最近观察",
       "manual": "手填／目录缺失"
     },
-    "externalApiKey": "外部 API Key",
+    "externalApiKey": "外部 API Key（最近观察）",
     "missing": "目录缺失／失效，保留绑定",
     "unavailable": "不可用／失效",
     "disabled": "已停用",

@@ -102,7 +102,7 @@
       "host+recent": "宿主目錄及最近觀察",
       "manual": "手動填寫／目錄缺失"
     },
-    "externalApiKey": "外部 API Key",
+    "externalApiKey": "外部 API Key（最近觀察）",
     "missing": "目錄缺失／失效，保留綁定",
     "unavailable": "無法使用／失效",
     "disabled": "已停用",

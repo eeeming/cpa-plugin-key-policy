@@ -183,7 +183,7 @@ describe("batch Codex binding modal", () => {
     expect(batchCodexBinding).toHaveBeenLastCalledWith(expect.objectContaining({ dry_run: false, expected: ids.map((id) => ({ id, before: freshBefore })) }));
   });
 
-  it("shows missing legacy bound accounts in remove mode so operators can clear them without polluting set/add", async () => {
+  it("shows missing legacy bound accounts in remove mode and isolates remove selection from set/add", async () => {
     await act(async () => root.render(
       <BatchCodexBindingModal
         ids={ids}
@@ -203,6 +203,14 @@ describe("batch Codex binding modal", () => {
     await click("batchCodex.preview");
     expect(batchCodexBinding).toHaveBeenCalledWith({
       ids, accounts_mode: "remove", codex_auth_ids: ["codex-deleted.json"], dry_run: true,
+    });
+    // Switching from remove to set or add must never carry the selected legacy account into a write.
+    await change("accounts-mode", "set");
+    expect(container.textContent).not.toContain("codex-deleted.json");
+    await act(async () => container.querySelector<HTMLInputElement>(".codex-account input")!.click());
+    await click("batchCodex.preview");
+    expect(batchCodexBinding).toHaveBeenLastCalledWith({
+      ids, accounts_mode: "set", codex_auth_ids: ["auth-a"], dry_run: true,
     });
   });
 

@@ -164,6 +164,8 @@ func TestCodexCatalogSuccessfulEmptyDirectory(t *testing.T) {
 
 func TestCodexCatalogPrunesStaleExternalAPIKeyOnSameModelPick(t *testing.T) {
 	app := NewApp()
+	now := time.Date(2026, 12, 10, 1, 30, 0, 0, time.UTC)
+	app.catalog.now = func() time.Time { return now }
 	app.SetAuthFileLister(func() ([]HostAuthFile, error) {
 		return []HostAuthFile{
 			{ID: "codex-oauth.json", Provider: "codex", Status: "active"},
@@ -190,11 +192,22 @@ func TestCodexCatalogPrunesStaleExternalAPIKeyOnSameModelPick(t *testing.T) {
 		Model:      "gpt-5.3-codex",
 		Candidates: []SchedulerAuthCandidate{{ID: "codex-oauth.json", Provider: "codex", Status: "active"}},
 	})
-	beforeReplacement := app.catalog.list()
-	if len(beforeReplacement.Accounts) != 2 || beforeReplacement.Accounts[1].ID != "codex:apikey:3b8ce5d18a32" {
-		t.Fatalf("unrelated picks unexpectedly pruned API key: %+v", beforeReplacement.Accounts)
+	// Immediate same-model retry omits the tried API key but must NOT prune it on a single retry.
+	now = now.Add(2 * time.Second)
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider: "codex",
+		Model:    "gpt-6.2-astra",
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "codex-oauth.json", Provider: "codex", Status: "active"},
+			{ID: "codex:apikey:1b2d3b0e8438", Provider: "codex", Status: "active"},
+		},
+	})
+	afterSingleRetry := app.catalog.list()
+	if len(afterSingleRetry.Accounts) != 3 {
+		t.Fatalf("single immediate retry unexpectedly pruned API key: %+v", afterSingleRetry.Accounts)
 	}
-	// Once base-url changes, a pick for gpt-6.2-astra includes only the new API key.
+	// Once past the retry grace window and missed again on the same model, the replaced API key is pruned.
+	now = now.Add(codexAPIKeyRetryGrace)
 	app.catalog.observePick(SchedulerPickRequest{
 		Provider: "codex",
 		Model:    "gpt-6.2-astra",
@@ -211,7 +224,8 @@ func TestCodexCatalogPrunesStaleExternalAPIKeyOnSameModelPick(t *testing.T) {
 	if !reflect.DeepEqual(afterReplacement.Accounts, want) {
 		t.Fatalf("after API key replacement = %+v, want %+v", afterReplacement.Accounts, want)
 	}
-	// Subsequent pick on an OAuth-only model keeps the active API key.
+	// Subsequent pick on an OAuth-only model keeps the active API key within TTL.
+	now = now.Add(5 * time.Minute)
 	app.catalog.observePick(SchedulerPickRequest{
 		Provider:   "codex",
 		Model:      "gpt-5.3-codex",
@@ -221,18 +235,19 @@ func TestCodexCatalogPrunesStaleExternalAPIKeyOnSameModelPick(t *testing.T) {
 	if !reflect.DeepEqual(stillPresent.Accounts, want) {
 		t.Fatalf("OAuth-only model pick dropped active API key: %+v", stillPresent.Accounts)
 	}
-	// Deleting the external API key completely prunes it on the next pick for gpt-6.2-astra.
+	// If the API key's only model is retired (never scheduled again), TTL expires the stale entry.
+	now = now.Add(codexRecentRetentionTTL + time.Second)
 	app.catalog.observePick(SchedulerPickRequest{
 		Provider:   "codex",
-		Model:      "gpt-6.2-astra",
+		Model:      "gpt-new-model",
 		Candidates: []SchedulerAuthCandidate{{ID: "codex-oauth.json", Provider: "codex", Status: "active"}},
 	})
-	afterDelete := app.catalog.list()
-	wantAfterDelete := []CodexAuthAccount{
+	afterExpiry := app.catalog.list()
+	wantAfterExpiry := []CodexAuthAccount{
 		{ID: "codex-oauth.json", Status: "active", Source: "host+recent"},
 	}
-	if !reflect.DeepEqual(afterDelete.Accounts, wantAfterDelete) {
-		t.Fatalf("deleted API key lingered: %+v", afterDelete.Accounts)
+	if !reflect.DeepEqual(afterExpiry.Accounts, wantAfterExpiry) {
+		t.Fatalf("retired-model API key lingered past retention TTL: %+v", afterExpiry.Accounts)
 	}
 }
 
