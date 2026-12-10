@@ -45,7 +45,7 @@ func (a *App) handleMethod(method string, request []byte) ([]byte, error) {
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, err
 		}
-		a.catalog.observe(req.Candidates)
+		a.catalog.observePick(req)
 		return a.binding.pick(req)
 	case MethodUsageHandle:
 		return a.handleUsage(request)

@@ -183,7 +183,7 @@ Content-Type: application/json
 
 **调度错误响应**：ABI 错误的 message 携带完整 OpenAI 风格 JSON，确保 CPA 保留 `codex_binding_unavailable` / `server_error`（503）及 `codex_binding_invalid` / `permission_error`（403），不被通用错误码替换。非流式及流式首帧前错误保留 HTTP 状态；SSE 已提交后，错误事件保留错误详情，但无法更改已发送的 HTTP 状态。
 
-**凭证目录**：`GET /v0/management/plugins/cpa-key-quota/codex-auths` 返回 `available/source/accounts/diagnostics`。来源为 `host.auth.list`，并补充上限 1024 条的最近候选缓存。账号只返回 `id/label/name/email/status/disabled/unavailable/priority/source`，不返回路径、token 或完整凭证。宿主列表失败时明确 `available:false`；最近观察不是完整目录。成功目录中已缺失的历史项标不可用；UI 保留已选失效项，不自动清空造成解限。无目录也可手填 AuthID，换行/逗号/分号分隔，保留 ID 内部空格。
+**凭证目录**：`GET /v0/management/plugins/cpa-key-quota/codex-auths` 返回 `available/source/accounts/diagnostics`。来源为 `host.auth.list`，并补充上限 1024 条的最近候选缓存。账号只返回 `id/label/name/email/status/disabled/unavailable/priority/source`，不返回路径、token 或完整凭证。宿主列表失败时明确 `available:false`；最近观察不是完整目录。宿主目录加载成功后，已删除的 OAuth 文件账号会从目录与缓存中自动清理，活跃的外部 `codex:apikey:*` 仍可正常选择，并在后续同模型调度不再出现时自动清理；UI 仍保留并高亮已选的失效旧绑定（批量移除模式下也可直接勾选清理），不自动清空造成解限。无目录也可手填 AuthID，换行/逗号/分号分隔，保留 ID 内部空格。
 
 **诊断**：目录 API 仅返回已观测的 `scheduler_pick_count` 和可选的 UTC `last_scheduler_pick_at`；管理 UI 用浏览器本地时区显示时间，支持手动刷新。不再展示无法探测的宿主状态，也不重复打印启动警告；调用次数不等于绑定有效性证明。现有额度/RPM/免费模型逻辑和 `usage.handle` 计费不变；插件卸载/熔断、宿主绕过仍可能回落原生调度。
 

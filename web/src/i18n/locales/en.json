@@ -83,7 +83,7 @@
     "title": "Codex account binding",
     "hint": "Bindings use stable AuthIDs; names are display-only. With no selected accounts and no group, Codex accounts are unrestricted. Multiple accounts use session affinity, with round-robin selection when no session is present.",
     "loading": "Loading the Codex account directory…",
-    "directoryAvailable": "Host directory loaded. Recently observed accounts absent from the host directory remain unconfirmed and may be invalid.",
+    "directoryAvailable": "Host directory loaded. Removed OAuth accounts are pruned from the directory while existing missing bindings remain highlighted; external API keys are discovered from recent scheduler picks.",
     "directoryUnavailable": "The host directory is unavailable. Any listed accounts are only recent observations, not a complete directory. You can enter AuthIDs manually and save existing bindings.",
     "search": "Search ID, email, label, name or status",
     "searchHint": "Filtering does not remove selected accounts.",
@@ -102,6 +102,7 @@
       "host+recent": "Host directory + recently observed",
       "manual": "Manual / absent from directory"
     },
+    "externalApiKey": "External API key (observed)",
     "missing": "Absent from directory / invalid; binding retained",
     "unavailable": "Unavailable / invalid",
     "disabled": "Disabled",

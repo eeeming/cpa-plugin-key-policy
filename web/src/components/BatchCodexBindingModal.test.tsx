@@ -183,6 +183,37 @@ describe("batch Codex binding modal", () => {
     expect(batchCodexBinding).toHaveBeenLastCalledWith(expect.objectContaining({ dry_run: false, expected: ids.map((id) => ({ id, before: freshBefore })) }));
   });
 
+  it("shows missing legacy bound accounts in remove mode and isolates remove selection from set/add", async () => {
+    await act(async () => root.render(
+      <BatchCodexBindingModal
+        ids={ids}
+        boundAuthIds={["auth-a", "codex-deleted.json"]}
+        onClose={onClose}
+        onApplied={onApplied}
+      />,
+    ));
+    await change("accounts-mode", "set");
+    expect(container.textContent).not.toContain("codex-deleted.json");
+    await change("accounts-mode", "remove");
+    expect(container.textContent).toContain("codex-deleted.json");
+    const inputs = [...container.querySelectorAll<HTMLInputElement>(".codex-account input")];
+    const legacyInput = inputs.find((input) => input.closest(".codex-account")?.textContent?.includes("codex-deleted.json"));
+    expect(legacyInput?.checked).toBe(false);
+    await act(async () => legacyInput!.click());
+    await click("batchCodex.preview");
+    expect(batchCodexBinding).toHaveBeenCalledWith({
+      ids, accounts_mode: "remove", codex_auth_ids: ["codex-deleted.json"], dry_run: true,
+    });
+    // Switching from remove to set or add must never carry the selected legacy account into a write.
+    await change("accounts-mode", "set");
+    expect(container.textContent).not.toContain("codex-deleted.json");
+    await act(async () => container.querySelector<HTMLInputElement>(".codex-account input")!.click());
+    await click("batchCodex.preview");
+    expect(batchCodexBinding).toHaveBeenLastCalledWith({
+      ids, accounts_mode: "set", codex_auth_ids: ["auth-a"], dry_run: true,
+    });
+  });
+
   it("traps keyboard focus, closes on Escape and restores the opener", async () => {
     const opener = document.createElement("button");
     document.body.append(opener);

@@ -6,8 +6,9 @@ import { useT } from "../i18n";
 import type { BatchCodexBindingRequest, BatchCodexBindingResponse } from "../types";
 import CodexBindingFields from "./CodexBindingFields";
 
-export default function BatchCodexBindingModal({ ids, onClose, onApplied }: {
+export default function BatchCodexBindingModal({ ids, boundAuthIds, onClose, onApplied }: {
   ids: string[];
+  boundAuthIds?: string[];
   onClose: () => void;
   onApplied: (updated: number) => Promise<void>;
 }) {
@@ -18,6 +19,8 @@ export default function BatchCodexBindingModal({ ids, onClose, onApplied }: {
   const [accountsMode, setAccountsMode] = useState<NonNullable<BatchCodexBindingRequest["accounts_mode"]>>("keep");
   const [accounts, setAccounts] = useState(initialCodexBinding);
   const [manualText, setManualText] = useState("");
+  const [removeAccounts, setRemoveAccounts] = useState(initialCodexBinding);
+  const [removeManualText, setRemoveManualText] = useState("");
   const [groupMode, setGroupMode] = useState("keep");
   const [group, setGroup] = useState("");
   const [fallback, setFallback] = useState("keep");
@@ -42,13 +45,16 @@ export default function BatchCodexBindingModal({ ids, onClose, onApplied }: {
     setError("");
   };
 
+  const activeAccounts = accountsMode === "remove" ? removeAccounts : accounts;
+  const activeManualText = accountsMode === "remove" ? removeManualText : manualText;
+
   const request = (): BatchCodexBindingRequest | null => {
     if (clear) return { ids: [...ids], clear: true };
     if (accountsMode === "keep" && groupMode === "keep" && fallback === "keep") return null;
     return {
       ids: [...ids],
       accounts_mode: accountsMode,
-      ...(accountsMode !== "keep" ? { codex_auth_ids: addAuthIds(accounts.ids, manualText) } : {}),
+      ...(accountsMode !== "keep" ? { codex_auth_ids: addAuthIds(activeAccounts.ids, activeManualText) } : {}),
       ...(groupMode === "set" ? { codex_group: group.trim() } : {}),
       ...(fallback !== "keep" ? { codex_fallback: fallback === "on" } : {}),
     };
@@ -129,9 +135,18 @@ export default function BatchCodexBindingModal({ ids, onClose, onApplied }: {
             </div>
             {accountsMode !== "keep" && <>
               <p className="muted codex-hint">{t("batchCodex.accountsHint")}</p>
-              <CodexBindingFields accountsOnly value={accounts} manualText={manualText}
-                onChange={(value) => { setAccounts(value); invalidate(); }}
-                onManualText={(text) => { setManualText(text); invalidate(); }} />
+              <CodexBindingFields accountsOnly value={activeAccounts} manualText={activeManualText}
+                referencedIds={accountsMode === "remove" ? boundAuthIds : undefined}
+                onChange={(value) => {
+                  if (accountsMode === "remove") setRemoveAccounts(value);
+                  else setAccounts(value);
+                  invalidate();
+                }}
+                onManualText={(text) => {
+                  if (accountsMode === "remove") setRemoveManualText(text);
+                  else setManualText(text);
+                  invalidate();
+                }} />
             </>}
             <div className="form-row">
               <label htmlFor={`${id}-group-mode`}>{t("batchCodex.groupMode")}</label>

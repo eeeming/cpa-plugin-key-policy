@@ -8,7 +8,7 @@ import KeyCard from "../components/KeyCard";
 import CodexBindingFields from "../components/CodexBindingFields";
 import BatchCodexBindingModal from "../components/BatchCodexBindingModal";
 import SchedulerDiagnostics from "../components/SchedulerDiagnostics";
-import { codexBindingPatch, initialCodexBinding } from "../codexBinding";
+import { codexBindingPatch, initialCodexBinding, normalizeAuthIds } from "../codexBinding";
 import {
   invertSelection,
   idsHitByMarquee,
@@ -382,6 +382,11 @@ export default function Policy() {
       )}
       {batchCodexIds && <BatchCodexBindingModal
         ids={batchCodexIds}
+        boundAuthIds={normalizeAuthIds(
+          keys
+            .filter((k) => batchCodexIds.includes(k.id))
+            .flatMap((k) => k.codex_auth_ids ?? []),
+        )}
         onClose={() => setBatchCodexIds(null)}
         onApplied={async (updated) => {
           setBatchCodexIds(null);
