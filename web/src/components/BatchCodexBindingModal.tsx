@@ -6,8 +6,9 @@ import { useT } from "../i18n";
 import type { BatchCodexBindingRequest, BatchCodexBindingResponse } from "../types";
 import CodexBindingFields from "./CodexBindingFields";
 
-export default function BatchCodexBindingModal({ ids, onClose, onApplied }: {
+export default function BatchCodexBindingModal({ ids, boundAuthIds, onClose, onApplied }: {
   ids: string[];
+  boundAuthIds?: string[];
   onClose: () => void;
   onApplied: (updated: number) => Promise<void>;
 }) {
@@ -130,6 +131,7 @@ export default function BatchCodexBindingModal({ ids, onClose, onApplied }: {
             {accountsMode !== "keep" && <>
               <p className="muted codex-hint">{t("batchCodex.accountsHint")}</p>
               <CodexBindingFields accountsOnly value={accounts} manualText={manualText}
+                referencedIds={accountsMode === "remove" ? boundAuthIds : undefined}
                 onChange={(value) => { setAccounts(value); invalidate(); }}
                 onManualText={(text) => { setManualText(text); invalidate(); }} />
             </>}

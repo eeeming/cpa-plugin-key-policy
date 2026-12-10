@@ -83,7 +83,7 @@
     "title": "Codex 账号绑定",
     "hint": "绑定使用稳定 AuthID，名称仅供显示。未选择账号且分组为空时，不限制 Codex 账号。多个账号采用会话粘性，无会话时轮询。",
     "loading": "正在加载 Codex 账号目录…",
-    "directoryAvailable": "已加载宿主目录。仅最近观察到、但不在宿主目录中的账号仍属未确认，可能已失效。",
+    "directoryAvailable": "已加载宿主目录。已删除的 OAuth 账号不再出现在目录中，已选的失效绑定仍会保留并提示；外部 API Key 由最近调度观察提供。",
     "directoryUnavailable": "宿主目录不可用。如有列表，也仅为最近观察到的账号，并非完整目录。可手填 AuthID，已有绑定仍可保存。",
     "search": "搜索 ID、邮箱、标签、名称或状态",
     "searchHint": "筛选不会移除已选账号。",
@@ -102,6 +102,7 @@
       "host+recent": "宿主目录及最近观察",
       "manual": "手填／目录缺失"
     },
+    "externalApiKey": "外部 API Key",
     "missing": "目录缺失／失效，保留绑定",
     "unavailable": "不可用／失效",
     "disabled": "已停用",

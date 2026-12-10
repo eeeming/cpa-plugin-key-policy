@@ -83,7 +83,7 @@
     "title": "Codex 帳號綁定",
     "hint": "綁定使用穩定 AuthID，名稱僅供顯示。未選擇帳號且群組為空時，不限制 Codex 帳號。多個帳號採用工作階段黏性，無工作階段時輪詢。",
     "loading": "正在載入 Codex 帳號目錄…",
-    "directoryAvailable": "已載入宿主目錄。僅最近觀察到、但不在宿主目錄中的帳號仍屬未確認，可能已失效。",
+    "directoryAvailable": "已載入宿主目錄。已刪除的 OAuth 帳號不再出現在目錄中，已選的失效綁定仍會保留並提示；外部 API Key 由最近排程觀察提供。",
     "directoryUnavailable": "宿主目錄無法使用。如有清單，也僅為最近觀察到的帳號，並非完整目錄。可手動填寫 AuthID，既有綁定仍可儲存。",
     "search": "搜尋 ID、電子郵件、標籤、名稱或狀態",
     "searchHint": "篩選不會移除已選帳號。",
@@ -102,6 +102,7 @@
       "host+recent": "宿主目錄及最近觀察",
       "manual": "手動填寫／目錄缺失"
     },
+    "externalApiKey": "外部 API Key",
     "missing": "目錄缺失／失效，保留綁定",
     "unavailable": "無法使用／失效",
     "disabled": "已停用",
