@@ -143,11 +143,11 @@ Content-Type: application/json
 
 限额填 `0` 表示不限。同一路径 PATCH 可改限额、改名、启用/停用，或再贴明文换绑（立刻哈希）。
 
-**从 Plus 同步**（**同步**）：`POST /v0/management/plugins/cpa-key-quota/keys/sync` 使用同一 admin Bearer 拉取 Plus `GET /v0/management/api-keys` 和可选的 `GET /v0/management/api-key-aliases`，按明文 Key 的 SHA-256 小写十六进制值匹配别名，不带 `sha256:` 前缀。新 Key 优先使用 Plus 别名；没有别名时，有名称的条目沿用名称，字符串条目使用脱敏 preview。新 Key 默认启用且不限额。
+**从 Plus 同步**（**同步**）：`POST /v0/management/plugins/cpa-key-quota/keys/sync` 使用同一 admin Bearer 拉取 Plus `GET /v0/management/api-keys` 和可选的 `GET /v0/management/api-key-aliases`，按明文 Key 的 SHA-256 小写十六进制值匹配别名，不带 `sha256:` 前缀。新 Key 优先使用 Plus 别名；没有别名时，有名称的条目沿用名称，字符串条目使用脱敏 preview。新 Key 默认启用且不限额。已在 Plus `api-keys` 中删除的本地 Key 会在同步时自动移除（同时清理对应的 RPM/用量状态），拉取期间并发手动新增或换绑的 Key 不会被误删。
 
 已有 Key 仅在名称仍等于其脱敏 `key_preview` 且 Plus 有别名时改名；自定义名称、限额、启用状态和 Codex 绑定保持不变。删除 Plus 别名不会重置已有名称。身份仍由 key hash/caller_scope 识别，修改使用稳定策略 `id`，不以显示名称为键。
 
-响应包含 `added/skipped/renamed/total` 和可选的 `added_ids/renamed_ids`。`skipped` 仍计入全部已有 Key，包含本次 `renamed` 的子集。旧版 Plus 不支持别名端点、网络失败或别名响应无效时，同步仍成功，以无别名方式导入；通过脱敏 `warnings` 和 UI 提示说明降级，不暴露上游 URL、响应正文或明文 Key。
+响应包含 `added/skipped/renamed/removed/total` 和可选的 `added_ids/renamed_ids/removed_ids`。`skipped` 仍计入全部已有 Key，包含本次 `renamed` 的子集。旧版 Plus 不支持别名端点、网络失败或别名响应无效时，同步仍成功，以无别名方式同步；通过脱敏 `warnings` 和 UI 提示说明降级，不暴露上游 URL、响应正文或明文 Key。若 `api-keys` 响应为空或缺少有效列表字段，同步会报错中止而不会误删现有策略。
 
 停用（`enabled: false`）对**新请求**同时暂停限额和 Codex 绑定，Plus 侧 Key 仍可用。**移除插件策略**（原“解绑”）删除该 Key 在插件中的限额/Codex 策略，不删除 Plus API key；**清除 Codex 绑定**则只清分配，保留插件策略和限额。已放行的在途请求保留其签名分配。从 Plus `api-keys` 删掉才会 401。
 

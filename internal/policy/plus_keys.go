@@ -2,6 +2,7 @@ package policy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -26,14 +27,16 @@ type APIKeyLister func() ([]PlusAPIKey, error)
 // APIKeyAliasLister fetches aliases indexed by lowercase SHA-256 hex, without a prefix.
 type APIKeyAliasLister func() (map[string]string, error)
 
-// SyncResult is the outcome of importing Plus api-keys into the plugin.
+// SyncResult is the outcome of syncing Plus api-keys into the plugin.
 type SyncResult struct {
 	Added      int      `json:"added"`
 	Skipped    int      `json:"skipped"`
 	Renamed    int      `json:"renamed"`
+	Removed    int      `json:"removed"`
 	Total      int      `json:"total"`
 	AddedIDs   []string `json:"added_ids,omitempty"`
 	RenamedIDs []string `json:"renamed_ids,omitempty"`
+	RemovedIDs []string `json:"removed_ids,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
@@ -110,7 +113,7 @@ func HTTPAPIKeyAliasLister(client *http.Client, baseURL, managementKey string) A
 func ParsePlusAPIKeys(raw []byte) ([]PlusAPIKey, error) {
 	s := strings.TrimSpace(string(raw))
 	if s == "" || s == "null" {
-		return nil, nil
+		return nil, errors.New("plus api-keys: empty response")
 	}
 	if s[0] == '[' {
 		return parsePlusAPIKeyArray(raw)
@@ -121,12 +124,12 @@ func ParsePlusAPIKeys(raw []byte) ([]PlusAPIKey, error) {
 	}
 	for _, key := range []string{"api-keys", "api_keys", "keys", "items", "data"} {
 		v, ok := probe[key]
-		if !ok || len(v) == 0 || string(v) == "null" {
+		if !ok || len(v) == 0 || strings.TrimSpace(string(v)) == "null" {
 			continue
 		}
 		return parsePlusAPIKeyArray(v)
 	}
-	return nil, nil
+	return nil, errors.New("plus api-keys: missing key list")
 }
 
 func parsePlusAPIKeyArray(raw []byte) ([]PlusAPIKey, error) {

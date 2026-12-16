@@ -429,3 +429,144 @@ func TestSyncFromPlusInlineNameDoesNotRenameExistingKey(t *testing.T) {
 		t.Fatalf("inline name overwrote existing preview: %+v", key)
 	}
 }
+
+func TestParsePlusAPIKeysRejectsMissingOrNullKeyList(t *testing.T) {
+	for _, raw := range []string{"", "   ", "null", "{}", `{"status":"ok"}`, `{"api-keys":null}`} {
+		if list, err := ParsePlusAPIKeys([]byte(raw)); err == nil {
+			t.Fatalf("ParsePlusAPIKeys(%q) = %+v, nil; want error", raw, list)
+		}
+	}
+	for _, raw := range []string{"[]", `{"api-keys":[]}`, `{"items":[]}`} {
+		list, err := ParsePlusAPIKeys([]byte(raw))
+		if err != nil || len(list) != 0 {
+			t.Fatalf("ParsePlusAPIKeys(%q) = %+v, %v; want empty slice, nil", raw, list, err)
+		}
+	}
+}
+
+func TestSyncFromPlusRemovesDeletedKeys(t *testing.T) {
+	store := configureQuotaStore(t)
+	keepPlain := "sk-keep-active-user-0001"
+	removedAPlain := "sk-deleted-user-0002"
+	removedBPlain := "sk-deleted-user-0003"
+	addedPlain := "sk-new-user-0004"
+
+	mustHash := func(plain string) string {
+		h, err := HashKey(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	for _, k := range []KeyConfig{
+		{ID: "keep", Name: "Keep", Enabled: true, KeyHash: mustHash(keepPlain), KeyPreview: PreviewKey(keepPlain), CallerScope: CallerScope(keepPlain), DailyLimitUSD: 5},
+		{ID: "removed-b", Name: "Removed B", Enabled: true, KeyHash: mustHash(removedBPlain), KeyPreview: PreviewKey(removedBPlain), CallerScope: CallerScope(removedBPlain), DailyLimitUSD: 10},
+		{ID: "removed-a", Name: "Removed A", Enabled: true, KeyHash: mustHash(removedAPlain), KeyPreview: PreviewKey(removedAPlain), CallerScope: CallerScope(removedAPlain), RPM: 3},
+	} {
+		if err := store.UpsertKey(k, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = store.RecordUsage(removedAPlain, "gpt-5", "gpt-5", "codex", "", false, UsageDetail{InputTokens: 1000, OutputTokens: 500})
+
+	store.SetAPIKeyLister(func() ([]PlusAPIKey, error) {
+		return []PlusAPIKey{
+			{Plain: keepPlain},
+			{Plain: addedPlain, Name: "New User"},
+		}, nil
+	})
+
+	got, err := store.SyncFromPlus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Added != 1 || got.Skipped != 1 || got.Removed != 2 || got.Total != 2 {
+		t.Fatalf("sync result = %+v", got)
+	}
+	if !reflect.DeepEqual(got.RemovedIDs, []string{"removed-a", "removed-b"}) {
+		t.Fatalf("removed_ids = %+v, want [removed-a removed-b]", got.RemovedIDs)
+	}
+	if store.findByID("removed-a") != nil || store.findByID("removed-b") != nil {
+		t.Fatalf("removed keys still in store: %+v", store.Keys())
+	}
+	if store.findByID("keep") == nil || store.findByID("keep").DailyLimitUSD != 5 {
+		t.Fatalf("kept key missing or mutated: %+v", store.findByID("keep"))
+	}
+	state, err := LoadState(store.StatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Keys) != 2 {
+		t.Fatalf("persisted keys after prune = %+v", state.Keys)
+	}
+	if _, hasRemovedUsage := state.Usage["removed-a"]; hasRemovedUsage {
+		t.Fatalf("removed key usage still persisted: %+v", state.Usage)
+	}
+	// Repeated sync with same list is a no-op.
+	again, err := store.SyncFromPlus()
+	if err != nil || again.Added != 0 || again.Removed != 0 || again.Skipped != 2 {
+		t.Fatalf("repeated sync = %+v, err = %v", again, err)
+	}
+	// Explicit empty list from Plus removes remaining keys.
+	store.SetAPIKeyLister(func() ([]PlusAPIKey, error) {
+		return []PlusAPIKey{}, nil
+	})
+	emptyRes, err := store.SyncFromPlus()
+	if err != nil || emptyRes.Removed != 2 || emptyRes.Total != 0 || len(store.Keys()) != 0 {
+		t.Fatalf("empty sync = %+v, err = %v, keys = %+v", emptyRes, err, store.Keys())
+	}
+}
+
+func TestSyncFromPlusPreservesConcurrentBindAndRotation(t *testing.T) {
+	store := configureQuotaStore(t)
+	oldPlain := "sk-old-before-rotate-0001"
+	rotatedPlain := "sk-rotated-during-sync-0002"
+	concurrentPlain := "sk-added-during-sync-0003"
+	deletedPlain := "sk-truly-deleted-0004"
+
+	mustHash := func(plain string) string {
+		h, err := HashKey(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	for _, k := range []KeyConfig{
+		{ID: "rotated", Name: "Rotated", Enabled: true, KeyHash: mustHash(oldPlain), KeyPreview: PreviewKey(oldPlain), CallerScope: CallerScope(oldPlain)},
+		{ID: "deleted", Name: "Deleted", Enabled: true, KeyHash: mustHash(deletedPlain), KeyPreview: PreviewKey(deletedPlain), CallerScope: CallerScope(deletedPlain)},
+	} {
+		if err := store.UpsertKey(k, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store.SetAPIKeyLister(func() ([]PlusAPIKey, error) {
+		// Simulate concurrent manual bind and key rotation while the Plus fetch is in flight.
+		if err := store.UpsertKey(KeyConfig{
+			ID: "concurrent-new", Name: "Concurrent", Enabled: true,
+			KeyHash: mustHash(concurrentPlain), KeyPreview: PreviewKey(concurrentPlain), CallerScope: CallerScope(concurrentPlain),
+		}, false); err != nil {
+			t.Errorf("concurrent upsert: %v", err)
+		}
+		if _, err := store.UpdateKey("rotated", func(k *KeyConfig) error {
+			k.KeyHash = mustHash(rotatedPlain)
+			k.KeyPreview = PreviewKey(rotatedPlain)
+			k.CallerScope = CallerScope(rotatedPlain)
+			return nil
+		}); err != nil {
+			t.Errorf("concurrent rotate: %v", err)
+		}
+		return []PlusAPIKey{}, nil
+	})
+
+	got, err := store.SyncFromPlus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Removed != 1 || !reflect.DeepEqual(got.RemovedIDs, []string{"deleted"}) {
+		t.Fatalf("sync result = %+v, want only [deleted] removed", got)
+	}
+	if store.findByID("concurrent-new") == nil || store.findByID("rotated") == nil {
+		t.Fatalf("concurrent bind/rotation was pruned: %+v", store.Keys())
+	}
+}
