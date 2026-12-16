@@ -13,7 +13,7 @@ import (
 )
 
 func TestParsePlusAPIKeysStringList(t *testing.T) {
-	list, err := ParsePlusAPIKeys([]byte(`{"api-keys":["sk-aaa"," sk-aaa ","","sk-bbb"]}`))
+	list, err := ParsePlusAPIKeys([]byte(`{"api-keys":["sk-aaa"," sk-aaa ","sk-bbb"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,12 @@ func TestSyncFromPlusInlineNameDoesNotRenameExistingKey(t *testing.T) {
 }
 
 func TestParsePlusAPIKeysRejectsMissingOrNullKeyList(t *testing.T) {
-	for _, raw := range []string{"", "   ", "null", "{}", `{"status":"ok"}`, `{"api-keys":null}`} {
+	for _, raw := range []string{
+		"", "   ", "null", "{}", `{"status":"ok"}`, `{"api-keys":null}`,
+		`{"api-keys":[null]}`, `{"api-keys":[""]}`, `{"api-keys":[{}]}`,
+		`{"api-keys":["sk-valid", null]}`, `{"api-keys":["sk-valid", "  "]}`,
+		`{"items":[{"key":"sk-valid"}, {}]}`,
+	} {
 		if list, err := ParsePlusAPIKeys([]byte(raw)); err == nil {
 			t.Fatalf("ParsePlusAPIKeys(%q) = %+v, nil; want error", raw, list)
 		}
@@ -568,5 +573,139 @@ func TestSyncFromPlusPreservesConcurrentBindAndRotation(t *testing.T) {
 	}
 	if store.findByID("concurrent-new") == nil || store.findByID("rotated") == nil {
 		t.Fatalf("concurrent bind/rotation was pruned: %+v", store.Keys())
+	}
+}
+
+func TestSyncFromPlusPreservesUppercaseSeedHash(t *testing.T) {
+	const plain = "sk-uppercase-seed-key-0001"
+	hash, err := HashKey(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upperHash := HashPrefix + strings.ToUpper(strings.TrimPrefix(hash, HashPrefix))
+	store := NewStore()
+	if err := store.Configure(Config{
+		Enabled:   true,
+		StateFile: filepath.Join(t.TempDir(), "state.json"),
+		Keys: []KeyConfig{{
+			ID: "seed-upper", Name: "Seed Upper", Enabled: true,
+			KeyHash: upperHash, KeyPreview: PreviewKey(plain), CallerScope: CallerScope(plain),
+			DailyLimitUSD: 5,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.StopUsageFlusher)
+	store.SetAPIKeyLister(func() ([]PlusAPIKey, error) {
+		return []PlusAPIKey{{Plain: plain}}, nil
+	})
+	got, err := store.SyncFromPlus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Added != 0 || got.Skipped != 1 || got.Removed != 0 {
+		t.Fatalf("sync result = %+v", got)
+	}
+	if key := store.findByID("seed-upper"); key == nil || key.DailyLimitUSD != 5 {
+		t.Fatalf("uppercase seed policy was dropped or modified: %+v", key)
+	}
+}
+
+func TestSyncFromPlusPreservesSameIDRebindAndAllowsLastAccessPrune(t *testing.T) {
+	store := configureQuotaStore(t)
+	reboundPlain := "sk-same-id-rebind-0001"
+	touchedPlain := "sk-last-access-deleted-0002"
+	mustHash := func(plain string) string {
+		h, err := HashKey(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	for _, k := range []KeyConfig{
+		{ID: "rebound", Name: "Old", Enabled: true, KeyHash: mustHash(reboundPlain), KeyPreview: PreviewKey(reboundPlain), CallerScope: CallerScope(reboundPlain)},
+		{ID: "touched", Name: "Touched", Enabled: true, KeyHash: mustHash(touchedPlain), KeyPreview: PreviewKey(touchedPlain), CallerScope: CallerScope(touchedPlain)},
+	} {
+		if err := store.UpsertKey(k, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.SetAPIKeyLister(func() ([]PlusAPIKey, error) {
+		// Re-bind with the exact same ID and hash during fetch: must survive pruning.
+		if err := store.UpsertKey(KeyConfig{
+			ID: "rebound", Name: "Rebound", Enabled: true, DailyLimitUSD: 5,
+			KeyHash: mustHash(reboundPlain), KeyPreview: PreviewKey(reboundPlain), CallerScope: CallerScope(reboundPlain),
+		}, false); err != nil {
+			t.Errorf("rebind upsert: %v", err)
+		}
+		// Normal request touching LastAccessAt must NOT block valid pruning.
+		store.touchLastAccess("touched")
+		return []PlusAPIKey{}, nil
+	})
+	got, err := store.SyncFromPlus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Removed != 1 || !reflect.DeepEqual(got.RemovedIDs, []string{"touched"}) {
+		t.Fatalf("sync result = %+v, want only [touched] removed", got)
+	}
+	if key := store.findByID("rebound"); key == nil || key.DailyLimitUSD != 5 {
+		t.Fatalf("rebound policy was pruned: %+v", key)
+	}
+}
+
+func TestSyncFromPlusSerializesOverlappingSyncs(t *testing.T) {
+	store := configureQuotaStore(t)
+	plain := "sk-overlap-sync-key-0001"
+	hash, err := HashKey(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertKey(KeyConfig{
+		ID: "k-overlap", Name: "Overlap", Enabled: true,
+		KeyHash: hash, KeyPreview: PreviewKey(plain), CallerScope: CallerScope(plain),
+		DailyLimitUSD: 8,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	inFirstAlias := make(chan struct{})
+	releaseFirstAlias := make(chan struct{})
+	calls := 0
+	store.SetAPIKeyLister(func() ([]PlusAPIKey, error) {
+		calls++
+		if calls == 1 {
+			return []PlusAPIKey{}, nil
+		}
+		return []PlusAPIKey{{Plain: plain}}, nil
+	})
+	store.SetAPIKeyAliasLister(func() (map[string]string, error) {
+		if calls == 1 {
+			close(inFirstAlias)
+			<-releaseFirstAlias
+		}
+		return map[string]string{}, nil
+	})
+
+	secondDone := make(chan SyncResult, 1)
+	firstDone := make(chan SyncResult, 1)
+	go func() {
+		res, _ := store.SyncFromPlus()
+		firstDone <- res
+	}()
+	<-inFirstAlias
+	go func() {
+		res, _ := store.SyncFromPlus()
+		secondDone <- res
+	}()
+	// Release the first sync: second must wait for first to finish, then re-import cleanly
+	// rather than running ahead and getting wiped by the older first snapshot.
+	close(releaseFirstAlias)
+	first := <-firstDone
+	second := <-secondDone
+	if first.Removed != 1 {
+		t.Fatalf("first sync = %+v", first)
+	}
+	if second.Added != 1 || second.Removed != 0 || store.findByHash(hash) == nil {
+		t.Fatalf("second sync after serialized first = %+v, keys = %+v", second, store.Keys())
 	}
 }
