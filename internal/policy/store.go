@@ -15,11 +15,13 @@ import (
 type Store struct {
 	mu        sync.RWMutex
 	updateMu  sync.Mutex
+	syncMu    sync.Mutex
 	persistMu sync.Mutex
 	enabled   bool
 	statePath string
 
 	keys        map[string]*KeyConfig
+	keyRevs     map[string]uint64
 	keysByHash  map[string]*KeyConfig
 	keysByScope map[string]*KeyConfig
 	limiter     *RateLimiter
@@ -163,6 +165,12 @@ func (s *Store) Configure(cfg Config) error {
 	s.enabled = cfg.Enabled
 	s.statePath = statePath
 	s.keys = next
+	if s.keyRevs == nil {
+		s.keyRevs = make(map[string]uint64, len(next))
+	}
+	for id := range next {
+		s.keyRevs[id]++
+	}
 	s.rebuildIndexesLocked()
 	if s.limiter == nil {
 		s.limiter = NewRateLimiter()
@@ -662,14 +670,25 @@ func (s *Store) touchLastAccess(id string) {
 	k.LastAccessAt = now
 }
 
+type syncKeySnapshot struct {
+	hash string
+	rev  uint64
+}
+
 func (s *Store) SyncFromPlus() (SyncResult, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	s.mu.RLock()
 	lister := s.listAPIKeys
 	aliasLister := s.listKeyAliases
-	beforeFetch := make(map[string]string, len(s.keys))
+	beforeFetch := make(map[string]syncKeySnapshot, len(s.keys))
 	for id, key := range s.keys {
 		if key != nil {
-			beforeFetch[id] = key.KeyHash
+			beforeFetch[id] = syncKeySnapshot{
+				hash: key.KeyHash,
+				rev:  s.keyRevs[id],
+			}
 		}
 	}
 	s.mu.RUnlock()
@@ -690,7 +709,7 @@ func (s *Store) SyncFromPlus() (SyncResult, error) {
 	for _, item := range remote {
 		plain := strings.TrimSpace(item.Plain)
 		if plain == "" {
-			continue
+			return SyncResult{}, errors.New("plus api-keys: empty key entry")
 		}
 		hash, err := HashKey(plain)
 		if err != nil {
@@ -764,10 +783,11 @@ func (s *Store) SyncFromPlus() (SyncResult, error) {
 }
 
 // pruneRemovedKeys removes local policies whose pre-fetch KeyHash is absent
-// from the latest Plus api-keys snapshot. Checking both existence before the
-// fetch and hash equality under write locks ensures concurrent manual binds or
-// key rotations while the Plus request was in flight are never dropped.
-func (s *Store) pruneRemovedKeys(beforeFetch map[string]string, remoteHashes map[string]bool) []string {
+// from the latest Plus api-keys snapshot. Checking existence, normalized hash,
+// and revision under write locks ensures concurrent manual binds, re-binds with
+// the same ID/hash, or key rotations while the Plus fetch was in flight are
+// never dropped, while normal LastAccessAt touches still allow pruning.
+func (s *Store) pruneRemovedKeys(beforeFetch map[string]syncKeySnapshot, remoteHashes map[string]bool) []string {
 	if len(beforeFetch) == 0 {
 		return nil
 	}
@@ -775,15 +795,17 @@ func (s *Store) pruneRemovedKeys(beforeFetch map[string]string, remoteHashes map
 	defer s.updateMu.Unlock()
 	s.mu.Lock()
 	var removed []string
-	for id, oldHash := range beforeFetch {
-		if oldHash == "" || remoteHashes[oldHash] {
+	for id, snap := range beforeFetch {
+		normalized := strings.ToLower(strings.TrimSpace(snap.hash))
+		if normalized == "" || remoteHashes[normalized] {
 			continue
 		}
 		current := s.keys[id]
-		if current == nil || current.KeyHash != oldHash {
+		if current == nil || current.KeyHash != snap.hash || s.keyRevs[id] != snap.rev {
 			continue
 		}
 		delete(s.keys, id)
+		delete(s.keyRevs, id)
 		removed = append(removed, id)
 	}
 	var limiter *RateLimiter
@@ -863,6 +885,10 @@ func (s *Store) applyKeyLocked(key KeyConfig) error {
 	}
 	key.UpdatedAt = now
 	s.keys[key.ID] = &key
+	if s.keyRevs == nil {
+		s.keyRevs = make(map[string]uint64)
+	}
+	s.keyRevs[key.ID]++
 	s.rebuildIndexesLocked()
 	return nil
 }
@@ -965,6 +991,7 @@ func (s *Store) DeleteKey(id string) error {
 		return ErrUnknownKey
 	}
 	delete(s.keys, id)
+	delete(s.keyRevs, id)
 	s.rebuildIndexesLocked()
 	limiter := s.limiter
 	usageLedger := s.usage

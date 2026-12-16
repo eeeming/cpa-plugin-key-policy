@@ -133,36 +133,40 @@ func ParsePlusAPIKeys(raw []byte) ([]PlusAPIKey, error) {
 }
 
 func parsePlusAPIKeyArray(raw []byte) ([]PlusAPIKey, error) {
-	var plains []string
-	if err := json.Unmarshal(raw, &plains); err == nil {
-		out := make([]PlusAPIKey, 0, len(plains))
-		seen := map[string]struct{}{}
-		for _, p := range plains {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			if _, dup := seen[p]; dup {
-				continue
-			}
-			seen[p] = struct{}{}
-			out = append(out, PlusAPIKey{Plain: p})
-		}
-		return out, nil
-	}
-	var rows []struct {
-		Key    string `json:"key"`
-		APIKey string `json:"api_key"`
-		APIKEY string `json:"apiKey"`
-		Token  string `json:"token"`
-		Name   string `json:"name"`
-	}
-	if err := json.Unmarshal(raw, &rows); err != nil {
+	var elements []json.RawMessage
+	if err := json.Unmarshal(raw, &elements); err != nil {
 		return nil, err
 	}
-	out := make([]PlusAPIKey, 0, len(rows))
+	out := make([]PlusAPIKey, 0, len(elements))
 	seen := map[string]struct{}{}
-	for _, row := range rows {
+	for _, elem := range elements {
+		trimmed := strings.TrimSpace(string(elem))
+		if trimmed == "" || trimmed == "null" {
+			return nil, errors.New("plus api-keys: invalid null entry")
+		}
+		var plain string
+		if err := json.Unmarshal(elem, &plain); err == nil {
+			plain = strings.TrimSpace(plain)
+			if plain == "" {
+				return nil, errors.New("plus api-keys: empty key entry")
+			}
+			if _, dup := seen[plain]; dup {
+				continue
+			}
+			seen[plain] = struct{}{}
+			out = append(out, PlusAPIKey{Plain: plain})
+			continue
+		}
+		var row struct {
+			Key    string `json:"key"`
+			APIKey string `json:"api_key"`
+			APIKEY string `json:"apiKey"`
+			Token  string `json:"token"`
+			Name   string `json:"name"`
+		}
+		if err := json.Unmarshal(elem, &row); err != nil {
+			return nil, err
+		}
 		p := strings.TrimSpace(row.Key)
 		if p == "" {
 			p = strings.TrimSpace(row.APIKey)
@@ -174,7 +178,7 @@ func parsePlusAPIKeyArray(raw []byte) ([]PlusAPIKey, error) {
 			p = strings.TrimSpace(row.Token)
 		}
 		if p == "" {
-			continue
+			return nil, errors.New("plus api-keys: object entry missing key")
 		}
 		if _, dup := seen[p]; dup {
 			continue
