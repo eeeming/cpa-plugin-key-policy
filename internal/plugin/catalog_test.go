@@ -102,11 +102,16 @@ func TestCodexCatalogUnavailableAndRecentFallback(t *testing.T) {
 	}
 }
 
-func TestCodexCatalogHostMergeAndHistoricalAvailability(t *testing.T) {
+func TestCodexCatalogHostMergePrunesRemovedOAuthAndKeepsAPIKeys(t *testing.T) {
 	app := NewApp()
-	app.catalog.observe([]SchedulerAuthCandidate{
-		{ID: "match", Provider: "codex", Status: "unavailable", Priority: 1, Attributes: map[string]string{"name": "old.json", "label": "recent label", "email": "old@example.com"}},
-		{ID: "removed", Provider: "codex", Status: "active"},
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider: "codex",
+		Model:    "gpt-6.2-astra",
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "match", Provider: "codex", Status: "unavailable", Priority: 1, Attributes: map[string]string{"name": "old.json", "label": "recent label", "email": "old@example.com"}},
+			{ID: "removed", Provider: "codex", Status: "active"},
+			{ID: "codex:apikey:1b2d3b0e8438", Provider: "codex", Status: "active"},
+		},
 	})
 	app.SetAuthFileLister(func() ([]HostAuthFile, error) {
 		return []HostAuthFile{
@@ -116,20 +121,24 @@ func TestCodexCatalogHostMergeAndHistoricalAvailability(t *testing.T) {
 	})
 	response := app.catalog.list()
 	want := []CodexAuthAccount{
+		{ID: "codex:apikey:1b2d3b0e8438", Status: "active", Source: "recent"},
 		{ID: "host-only", Status: "active", Disabled: true, Source: "host"},
 		{ID: "match", Name: "new.json", Label: "recent label", Email: "new@example.com", Status: "active", Priority: 9, Source: "host+recent"},
-		{ID: "removed", Status: "active", Unavailable: true, Source: "recent"},
 	}
 	if !response.Available || !reflect.DeepEqual(response.Accounts, want) {
 		t.Fatalf("host merge = %+v, want %+v", response, want)
 	}
-	// Successful-list annotations must not rewrite the observed cache, and
-	// callers must not be able to mutate the catalog through its response.
-	response.Accounts[2].Name = "caller mutation"
+	// Caller mutations must not alter cached entries, and removed file-backed
+	// OAuth entries must stay pruned even if host.auth.list fails later.
+	response.Accounts[0].Name = "caller mutation"
 	app.SetAuthFileLister(nil)
 	fallback := app.catalog.list()
-	if len(fallback.Accounts) != 2 || fallback.Accounts[1].ID != "removed" || fallback.Accounts[1].Unavailable || fallback.Accounts[1].Name != "" {
-		t.Fatalf("list mutated recent observations: %+v", fallback)
+	wantFallback := []CodexAuthAccount{
+		{ID: "codex:apikey:1b2d3b0e8438", Status: "active", Source: "recent"},
+		{ID: "match", Name: "old.json", Label: "recent label", Email: "old@example.com", Status: "unavailable", Unavailable: true, Priority: 1, Source: "recent"},
+	}
+	if fallback.Available || fallback.Source != "recent" || !reflect.DeepEqual(fallback.Accounts, wantFallback) {
+		t.Fatalf("fallback after host reconciliation = %+v, want %+v", fallback, wantFallback)
 	}
 }
 
@@ -140,10 +149,124 @@ func TestCodexCatalogSuccessfulEmptyDirectory(t *testing.T) {
 	if !response.Available || response.Source != "host" || response.Error != "" || response.Accounts == nil || len(response.Accounts) != 0 {
 		t.Fatalf("successful empty directory = %+v", response)
 	}
-	app.catalog.observe([]SchedulerAuthCandidate{{ID: "historical", Provider: "codex", Status: "active"}})
+	app.catalog.observe([]SchedulerAuthCandidate{
+		{ID: "historical", Provider: "codex", Status: "active"},
+		{ID: "codex:apikey:active000001", Provider: "codex", Status: "active"},
+	})
 	response = app.catalog.list()
-	if !response.Available || response.Source != "host" || len(response.Accounts) != 1 || !response.Accounts[0].Unavailable || response.Accounts[0].Source != "recent" {
-		t.Fatalf("absent recent account remained available: %+v", response)
+	want := []CodexAuthAccount{
+		{ID: "codex:apikey:active000001", Status: "active", Source: "recent"},
+	}
+	if !response.Available || response.Source != "host" || !reflect.DeepEqual(response.Accounts, want) {
+		t.Fatalf("empty host directory reconciliation = %+v, want %+v", response, want)
+	}
+}
+
+func TestCodexCatalogPrunesStaleExternalAPIKeyOnSameModelPick(t *testing.T) {
+	app := NewApp()
+	now := time.Date(2026, 12, 10, 1, 30, 0, 0, time.UTC)
+	app.catalog.now = func() time.Time { return now }
+	app.SetAuthFileLister(func() ([]HostAuthFile, error) {
+		return []HostAuthFile{
+			{ID: "codex-oauth.json", Provider: "codex", Status: "active"},
+		}, nil
+	})
+	// Old external API key (before base-url fix) observed on gpt-6.2-astra.
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider: "codex",
+		Model:    "gpt-6.2-astra",
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "codex-oauth.json", Provider: "codex", Status: "active"},
+			{ID: "codex:apikey:3b8ce5d18a32", Provider: "codex", Status: "error"},
+		},
+	})
+	// Non-Codex pick must never prune Codex entries.
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider:   "claude",
+		Model:      "gpt-6.2-astra",
+		Candidates: []SchedulerAuthCandidate{{ID: "claude-a.json", Provider: "claude", Status: "active"}},
+	})
+	// Codex pick for a different OAuth-only model must not prune an API key never seen on that model.
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider:   "codex",
+		Model:      "gpt-5.3-codex",
+		Candidates: []SchedulerAuthCandidate{{ID: "codex-oauth.json", Provider: "codex", Status: "active"}},
+	})
+	// Immediate same-model retry omits the tried API key but must NOT prune it on a single retry.
+	now = now.Add(2 * time.Second)
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider: "codex",
+		Model:    "gpt-6.2-astra",
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "codex-oauth.json", Provider: "codex", Status: "active"},
+			{ID: "codex:apikey:1b2d3b0e8438", Provider: "codex", Status: "active"},
+		},
+	})
+	afterSingleRetry := app.catalog.list()
+	if len(afterSingleRetry.Accounts) != 3 {
+		t.Fatalf("single immediate retry unexpectedly pruned API key: %+v", afterSingleRetry.Accounts)
+	}
+	// Once past the retry grace window and missed again on the same model, the replaced API key is pruned.
+	now = now.Add(codexAPIKeyRetryGrace)
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider: "codex",
+		Model:    "gpt-6.2-astra",
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "codex-oauth.json", Provider: "codex", Status: "active"},
+			{ID: "codex:apikey:1b2d3b0e8438", Provider: "codex", Status: "active"},
+		},
+	})
+	afterReplacement := app.catalog.list()
+	want := []CodexAuthAccount{
+		{ID: "codex-oauth.json", Status: "active", Source: "host+recent"},
+		{ID: "codex:apikey:1b2d3b0e8438", Status: "active", Source: "recent"},
+	}
+	if !reflect.DeepEqual(afterReplacement.Accounts, want) {
+		t.Fatalf("after API key replacement = %+v, want %+v", afterReplacement.Accounts, want)
+	}
+	// Subsequent pick on an OAuth-only model keeps the active API key within TTL.
+	now = now.Add(5 * time.Minute)
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider:   "codex",
+		Model:      "gpt-5.3-codex",
+		Candidates: []SchedulerAuthCandidate{{ID: "codex-oauth.json", Provider: "codex", Status: "active"}},
+	})
+	stillPresent := app.catalog.list()
+	if !reflect.DeepEqual(stillPresent.Accounts, want) {
+		t.Fatalf("OAuth-only model pick dropped active API key: %+v", stillPresent.Accounts)
+	}
+	// If the API key's only model is retired (never scheduled again), TTL expires the stale entry.
+	now = now.Add(codexRecentRetentionTTL + time.Second)
+	app.catalog.observePick(SchedulerPickRequest{
+		Provider:   "codex",
+		Model:      "gpt-new-model",
+		Candidates: []SchedulerAuthCandidate{{ID: "codex-oauth.json", Provider: "codex", Status: "active"}},
+	})
+	afterExpiry := app.catalog.list()
+	wantAfterExpiry := []CodexAuthAccount{
+		{ID: "codex-oauth.json", Status: "active", Source: "host+recent"},
+	}
+	if !reflect.DeepEqual(afterExpiry.Accounts, wantAfterExpiry) {
+		t.Fatalf("retired-model API key lingered past retention TTL: %+v", afterExpiry.Accounts)
+	}
+}
+
+func TestCodexCatalogPreservesConcurrentObservationDuringHostList(t *testing.T) {
+	app := NewApp()
+	app.catalog.observe([]SchedulerAuthCandidate{{ID: "old-oauth.json", Provider: "codex", Status: "active"}})
+	app.SetAuthFileLister(func() ([]HostAuthFile, error) {
+		// Observed after list() took its snapshot: must not be pruned by this older directory snapshot.
+		app.catalog.observe([]SchedulerAuthCandidate{{ID: "new-oauth.json", Provider: "codex", Status: "active"}})
+		return []HostAuthFile{{ID: "existing.json", Provider: "codex", Status: "active"}}, nil
+	})
+	first := app.catalog.list()
+	if len(first.Accounts) != 1 || first.Accounts[0].ID != "existing.json" {
+		t.Fatalf("first host list = %+v", first.Accounts)
+	}
+	app.SetAuthFileLister(nil)
+	fallback := app.catalog.list()
+	if len(fallback.Accounts) != 1 || fallback.Accounts[0].ID != "new-oauth.json" {
+		t.Fatalf("expected old-oauth pruned and concurrent new-oauth preserved, got %+v", fallback.Accounts)
 	}
 }
 
@@ -178,7 +301,7 @@ func TestCodexCatalogConcurrentInjectionAndObservation(t *testing.T) {
 	lister := func() ([]HostAuthFile, error) {
 		// The callback may re-enter catalog observation; no catalog lock may
 		// be held while invoking external host code.
-		app.catalog.observe([]SchedulerAuthCandidate{{ID: "callback", Provider: "codex"}})
+		app.catalog.observe([]SchedulerAuthCandidate{{ID: "codex:apikey:callback", Provider: "codex"}})
 		return []HostAuthFile{{ID: "host", Provider: "codex"}}, nil
 	}
 	app.SetAuthFileLister(lister)
@@ -190,7 +313,7 @@ func TestCodexCatalogConcurrentInjectionAndObservation(t *testing.T) {
 			defer workers.Done()
 			for range 32 {
 				app.SetAuthFileLister(lister)
-				app.catalog.observe([]SchedulerAuthCandidate{{ID: fmt.Sprintf("worker-%d", worker), Provider: "codex"}})
+				app.catalog.observe([]SchedulerAuthCandidate{{ID: fmt.Sprintf("codex:apikey:worker-%d", worker), Provider: "codex"}})
 				app.catalog.list()
 				app.SetAuthFileLister(nil)
 			}

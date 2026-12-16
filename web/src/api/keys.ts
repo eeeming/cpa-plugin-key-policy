@@ -38,9 +38,11 @@ export interface SyncPlusResult {
   added: number;
   skipped: number;
   renamed: number;
+  removed: number;
   total: number;
   added_ids?: string[];
   renamed_ids?: string[];
+  removed_ids?: string[];
   warnings?: string[];
 }
 

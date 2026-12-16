@@ -143,11 +143,11 @@ Content-Type: application/json
 
 限额填 `0` 表示不限。同一路径 PATCH 可改限额、改名、启用/停用，或再贴明文换绑（立刻哈希）。
 
-**从 Plus 同步**（**同步**）：`POST /v0/management/plugins/cpa-key-quota/keys/sync` 使用同一 admin Bearer 拉取 Plus `GET /v0/management/api-keys` 和可选的 `GET /v0/management/api-key-aliases`，按明文 Key 的 SHA-256 小写十六进制值匹配别名，不带 `sha256:` 前缀。新 Key 优先使用 Plus 别名；没有别名时，有名称的条目沿用名称，字符串条目使用脱敏 preview。新 Key 默认启用且不限额。
+**从 Plus 同步**（**同步**）：`POST /v0/management/plugins/cpa-key-quota/keys/sync` 使用同一 admin Bearer 拉取 Plus `GET /v0/management/api-keys` 和可选的 `GET /v0/management/api-key-aliases`，按明文 Key 的 SHA-256 小写十六进制值匹配别名，不带 `sha256:` 前缀。新 Key 优先使用 Plus 别名；没有别名时，有名称的条目沿用名称，字符串条目使用脱敏 preview。新 Key 默认启用且不限额。已在 Plus `api-keys` 中删除的本地 Key 会在同步时自动移除（同时清理对应的 RPM/用量状态），拉取期间并发手动新增或换绑的 Key 不会被误删。
 
 已有 Key 仅在名称仍等于其脱敏 `key_preview` 且 Plus 有别名时改名；自定义名称、限额、启用状态和 Codex 绑定保持不变。删除 Plus 别名不会重置已有名称。身份仍由 key hash/caller_scope 识别，修改使用稳定策略 `id`，不以显示名称为键。
 
-响应包含 `added/skipped/renamed/total` 和可选的 `added_ids/renamed_ids`。`skipped` 仍计入全部已有 Key，包含本次 `renamed` 的子集。旧版 Plus 不支持别名端点、网络失败或别名响应无效时，同步仍成功，以无别名方式导入；通过脱敏 `warnings` 和 UI 提示说明降级，不暴露上游 URL、响应正文或明文 Key。
+响应包含 `added/skipped/renamed/removed/total` 和可选的 `added_ids/renamed_ids/removed_ids`。`skipped` 仍计入全部已有 Key，包含本次 `renamed` 的子集。旧版 Plus 不支持别名端点、网络失败或别名响应无效时，同步仍成功，以无别名方式同步；通过脱敏 `warnings` 和 UI 提示说明降级，不暴露上游 URL、响应正文或明文 Key。若 `api-keys` 响应为空或缺少有效列表字段，同步会报错中止而不会误删现有策略。
 
 停用（`enabled: false`）对**新请求**同时暂停限额和 Codex 绑定，Plus 侧 Key 仍可用。**移除插件策略**（原“解绑”）删除该 Key 在插件中的限额/Codex 策略，不删除 Plus API key；**清除 Codex 绑定**则只清分配，保留插件策略和限额。已放行的在途请求保留其签名分配。从 Plus `api-keys` 删掉才会 401。
 
@@ -183,7 +183,7 @@ Content-Type: application/json
 
 **调度错误响应**：ABI 错误的 message 携带完整 OpenAI 风格 JSON，确保 CPA 保留 `codex_binding_unavailable` / `server_error`（503）及 `codex_binding_invalid` / `permission_error`（403），不被通用错误码替换。非流式及流式首帧前错误保留 HTTP 状态；SSE 已提交后，错误事件保留错误详情，但无法更改已发送的 HTTP 状态。
 
-**凭证目录**：`GET /v0/management/plugins/cpa-key-quota/codex-auths` 返回 `available/source/accounts/diagnostics`。来源为 `host.auth.list`，并补充上限 1024 条的最近候选缓存。账号只返回 `id/label/name/email/status/disabled/unavailable/priority/source`，不返回路径、token 或完整凭证。宿主列表失败时明确 `available:false`；最近观察不是完整目录。成功目录中已缺失的历史项标不可用；UI 保留已选失效项，不自动清空造成解限。无目录也可手填 AuthID，换行/逗号/分号分隔，保留 ID 内部空格。
+**凭证目录**：`GET /v0/management/plugins/cpa-key-quota/codex-auths` 返回 `available/source/accounts/diagnostics`。来源为 `host.auth.list`，并补充上限 1024 条的最近候选缓存。账号只返回 `id/label/name/email/status/disabled/unavailable/priority/source`，不返回路径、token 或完整凭证。宿主列表失败时明确 `available:false`；最近观察不是完整目录。宿主目录加载成功后，已删除的 OAuth 文件账号会从目录与缓存中自动清理，活跃的外部 `codex:apikey:*` 仍可正常选择，并在后续同模型调度不再出现时自动清理；UI 仍保留并高亮已选的失效旧绑定（批量移除模式下也可直接勾选清理），不自动清空造成解限。无目录也可手填 AuthID，换行/逗号/分号分隔，保留 ID 内部空格。
 
 **诊断**：目录 API 仅返回已观测的 `scheduler_pick_count` 和可选的 UTC `last_scheduler_pick_at`；管理 UI 用浏览器本地时区显示时间，支持手动刷新。不再展示无法探测的宿主状态，也不重复打印启动警告；调用次数不等于绑定有效性证明。现有额度/RPM/免费模型逻辑和 `usage.handle` 计费不变；插件卸载/熔断、宿主绕过仍可能回落原生调度。
 

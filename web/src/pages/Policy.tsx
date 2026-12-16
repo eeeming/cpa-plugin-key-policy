@@ -8,7 +8,7 @@ import KeyCard from "../components/KeyCard";
 import CodexBindingFields from "../components/CodexBindingFields";
 import BatchCodexBindingModal from "../components/BatchCodexBindingModal";
 import SchedulerDiagnostics from "../components/SchedulerDiagnostics";
-import { codexBindingPatch, initialCodexBinding } from "../codexBinding";
+import { codexBindingPatch, initialCodexBinding, normalizeAuthIds } from "../codexBinding";
 import {
   invertSelection,
   idsHitByMarquee,
@@ -107,7 +107,13 @@ export default function Policy() {
     setNotice("");
     try {
       const got = await syncPlusKeys();
-      const summary = t("keys.syncDone", { added: got.added, skipped: got.skipped, renamed: got.renamed, total: got.total });
+      const summary = t("keys.syncDone", {
+        added: got.added,
+        skipped: got.skipped,
+        renamed: got.renamed,
+        removed: got.removed ?? 0,
+        total: got.total,
+      });
       setNotice(got.warnings?.length ? `${summary} ${t("keys.syncAliasesUnavailable")}` : summary);
       await load();
     } catch (e) {
@@ -382,6 +388,11 @@ export default function Policy() {
       )}
       {batchCodexIds && <BatchCodexBindingModal
         ids={batchCodexIds}
+        boundAuthIds={normalizeAuthIds(
+          keys
+            .filter((k) => batchCodexIds.includes(k.id))
+            .flatMap((k) => k.codex_auth_ids ?? []),
+        )}
         onClose={() => setBatchCodexIds(null)}
         onApplied={async (updated) => {
           setBatchCodexIds(null);

@@ -666,6 +666,12 @@ func (s *Store) SyncFromPlus() (SyncResult, error) {
 	s.mu.RLock()
 	lister := s.listAPIKeys
 	aliasLister := s.listKeyAliases
+	beforeFetch := make(map[string]string, len(s.keys))
+	for id, key := range s.keys {
+		if key != nil {
+			beforeFetch[id] = key.KeyHash
+		}
+	}
 	s.mu.RUnlock()
 	if lister == nil {
 		return SyncResult{}, fmt.Errorf("plus_base_url is empty")
@@ -674,7 +680,33 @@ func (s *Store) SyncFromPlus() (SyncResult, error) {
 	if err != nil {
 		return SyncResult{}, err
 	}
-	out := SyncResult{Total: len(remote)}
+	type preparedRemoteKey struct {
+		plain string
+		name  string
+		hash  string
+	}
+	remoteHashes := make(map[string]bool, len(remote))
+	prepared := make([]preparedRemoteKey, 0, len(remote))
+	for _, item := range remote {
+		plain := strings.TrimSpace(item.Plain)
+		if plain == "" {
+			continue
+		}
+		hash, err := HashKey(plain)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		if remoteHashes[hash] {
+			continue
+		}
+		remoteHashes[hash] = true
+		prepared = append(prepared, preparedRemoteKey{
+			plain: plain,
+			name:  strings.TrimSpace(item.Name),
+			hash:  hash,
+		})
+	}
+	out := SyncResult{Total: len(prepared)}
 	var aliases map[string]string
 	if aliasLister != nil {
 		aliases, err = aliasLister()
@@ -685,54 +717,93 @@ func (s *Store) SyncFromPlus() (SyncResult, error) {
 			aliases = nil
 		}
 	}
-	for _, item := range remote {
-		plain := strings.TrimSpace(item.Plain)
-		if plain == "" {
-			continue
-		}
-		hash, err := HashKey(plain)
-		if err != nil {
-			return out, err
-		}
-		alias := strings.TrimSpace(aliases[strings.TrimPrefix(hash, HashPrefix)])
-		if strings.Contains(alias, plain) {
+	for _, item := range prepared {
+		alias := strings.TrimSpace(aliases[strings.TrimPrefix(item.hash, HashPrefix)])
+		if strings.Contains(alias, item.plain) {
 			alias = ""
 		}
-		if s.findByHash(hash) != nil {
+		if s.findByHash(item.hash) != nil {
 			out.Skipped++
-			if id := s.renamePreviewKey(hash, alias); id != "" {
+			if id := s.renamePreviewKey(item.hash, alias); id != "" {
 				out.Renamed++
 				out.RenamedIDs = append(out.RenamedIDs, id)
 			}
 			continue
 		}
-		id := s.availableKeyID(hash)
-		name := strings.TrimSpace(item.Name)
+		id := s.availableKeyID(item.hash)
+		name := item.name
 		if alias != "" {
 			name = alias
 		}
-		if name == "" || name == plain || strings.Contains(name, plain) {
-			name = PreviewKey(plain)
+		if name == "" || name == item.plain || strings.Contains(name, item.plain) {
+			name = PreviewKey(item.plain)
 		}
 		if err := s.UpsertKey(KeyConfig{
 			ID:          id,
 			Name:        name,
 			Enabled:     true,
-			KeyHash:     hash,
-			KeyPreview:  PreviewKey(plain),
-			CallerScope: CallerScope(plain),
+			KeyHash:     item.hash,
+			KeyPreview:  PreviewKey(item.plain),
+			CallerScope: CallerScope(item.plain),
 		}, false); err != nil {
 			return out, err
 		}
 		out.Added++
 		out.AddedIDs = append(out.AddedIDs, id)
 	}
-	if out.Added > 0 || out.Renamed > 0 {
+	if removed := s.pruneRemovedKeys(beforeFetch, remoteHashes); len(removed) > 0 {
+		out.Removed = len(removed)
+		out.RemovedIDs = removed
+	}
+	if out.Added > 0 || out.Renamed > 0 || out.Removed > 0 {
 		if err := s.persistCurrentState(); err != nil {
 			return out, err
 		}
 	}
 	return out, nil
+}
+
+// pruneRemovedKeys removes local policies whose pre-fetch KeyHash is absent
+// from the latest Plus api-keys snapshot. Checking both existence before the
+// fetch and hash equality under write locks ensures concurrent manual binds or
+// key rotations while the Plus request was in flight are never dropped.
+func (s *Store) pruneRemovedKeys(beforeFetch map[string]string, remoteHashes map[string]bool) []string {
+	if len(beforeFetch) == 0 {
+		return nil
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	s.mu.Lock()
+	var removed []string
+	for id, oldHash := range beforeFetch {
+		if oldHash == "" || remoteHashes[oldHash] {
+			continue
+		}
+		current := s.keys[id]
+		if current == nil || current.KeyHash != oldHash {
+			continue
+		}
+		delete(s.keys, id)
+		removed = append(removed, id)
+	}
+	var limiter *RateLimiter
+	var usage *usageLedger
+	if len(removed) > 0 {
+		s.rebuildIndexesLocked()
+		limiter = s.limiter
+		usage = s.usage
+	}
+	s.mu.Unlock()
+	sort.Strings(removed)
+	for _, id := range removed {
+		if limiter != nil {
+			limiter.Reset(id)
+		}
+		if usage != nil {
+			usage.resetUsage(id)
+		}
+	}
+	return removed
 }
 
 // renamePreviewKey checks the current name under both write locks so an

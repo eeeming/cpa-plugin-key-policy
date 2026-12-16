@@ -623,3 +623,37 @@ func TestSyncPlusKeysRequiresPlus(t *testing.T) {
 		t.Fatalf("status = %d %s", resp.StatusCode, resp.Body)
 	}
 }
+
+func TestSyncPlusKeysPrunesDeletedRemoteKey(t *testing.T) {
+	app := configureApp(t)
+	callManagement(t, app, http.MethodPost, "/v0/management/plugins/cpa-key-quota/keys", mustJSON(map[string]any{
+		"id": "keep", "name": "Keep", "key": "sk-keep-0001", "daily_limit_usd": 2,
+	}))
+	callManagement(t, app, http.MethodPost, "/v0/management/plugins/cpa-key-quota/keys", mustJSON(map[string]any{
+		"id": "gone", "name": "Gone", "key": "sk-gone-0002", "daily_limit_usd": 3,
+	}))
+	app.Store().SetAPIKeyLister(func() ([]policy.PlusAPIKey, error) {
+		return []policy.PlusAPIKey{{Plain: "sk-keep-0001"}}, nil
+	})
+	resp := callManagement(t, app, http.MethodPost, "/v0/management/plugins/cpa-key-quota/keys/sync", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync = %d %s", resp.StatusCode, resp.Body)
+	}
+	var got policy.SyncResult
+	if err := json.Unmarshal(resp.Body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Added != 0 || got.Skipped != 1 || got.Removed != 1 || got.Total != 1 || len(got.RemovedIDs) != 1 || got.RemovedIDs[0] != "gone" {
+		t.Fatalf("sync result = %+v", got)
+	}
+	listed := callManagement(t, app, http.MethodGet, "/v0/management/plugins/cpa-key-quota/keys", nil)
+	var payload struct {
+		Keys []publicKey `json:"keys"`
+	}
+	if err := json.Unmarshal(listed.Body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Keys) != 1 || payload.Keys[0].ID != "keep" {
+		t.Fatalf("keys after prune sync = %+v", payload.Keys)
+	}
+}

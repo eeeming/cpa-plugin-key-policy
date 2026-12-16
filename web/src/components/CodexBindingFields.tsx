@@ -17,12 +17,14 @@ export default function CodexBindingFields({
   onChange,
   onManualText,
   accountsOnly = false,
+  referencedIds,
 }: {
   value: CodexBindingValue;
   manualText: string;
   onChange: (value: CodexBindingValue) => void;
   onManualText: (text: string) => void;
   accountsOnly?: boolean;
+  referencedIds?: readonly string[];
 }) {
   const t = useT();
   const id = useId();
@@ -43,7 +45,7 @@ export default function CodexBindingFields({
     return () => { active = false; };
   }, []);
 
-  const accounts = filterCodexAccounts(mergeCodexAccounts(directory, value.ids), search);
+  const accounts = filterCodexAccounts(mergeCodexAccounts(directory, value.ids, referencedIds), search);
   const directoryUnavailable = !loading && !directory?.available;
   const directoryError = directory?.error || error;
 
@@ -95,7 +97,8 @@ export default function CodexBindingFields({
               <span>{t("codex.status")}: {account.status || t("codex.unknownStatus")}</span>
               <span>{t("codex.source")}: {t(`codex.sources.${account.source}`)}</span>
               <span className="codex-account-flags">
-                {account.missing && <span className="tag off">{t("codex.missing")}</span>}
+                {account.externalApiKey && <span className="tag">{t("codex.externalApiKey")}</span>}
+                {account.missing && <span className="tag off">{t(account.selected ? "codex.missing" : "codex.unavailable")}</span>}
                 {!account.missing && account.unavailable && <span className="tag off">{t("codex.unavailable")}</span>}
                 {account.disabled && <span className="tag off">{t("codex.disabled")}</span>}
                 {!account.missing && account.unconfirmed && <span className="tag off">{t("codex.unconfirmed")}</span>}

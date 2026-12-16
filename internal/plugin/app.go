@@ -45,7 +45,7 @@ func (a *App) handleMethod(method string, request []byte) ([]byte, error) {
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, err
 		}
-		a.catalog.observe(req.Candidates)
+		a.catalog.observePick(req)
 		return a.binding.pick(req)
 	case MethodUsageHandle:
 		return a.handleUsage(request)
@@ -219,7 +219,7 @@ func (a *App) managementRegistration() ManagementRegistrationResponse {
 		Routes: []ManagementRoute{
 			{Method: http.MethodGet, Path: base + "/keys", Description: "List bound key quota policies."},
 			{Method: http.MethodPost, Path: base + "/keys", Description: "Bind an existing Plus api-key and set limits."},
-			{Method: http.MethodPost, Path: base + "/keys/sync", Description: "Import Plus api-keys and aliases; update preview-only names without changing custom names or other policy settings."},
+			{Method: http.MethodPost, Path: base + "/keys/sync", Description: "Sync Plus api-keys and aliases: import new keys, prune keys removed from Plus, and update preview-only names without changing custom names or other policy settings."},
 			{Method: http.MethodPost, Path: base + "/keys/reset-windows", Description: "Reset rolling usage windows for bound keys. Limit numbers are unchanged."},
 			{Method: http.MethodPost, Path: base + "/keys/codex-binding/batch", Description: "Preview or atomically update Codex bindings for selected keys."},
 			{Method: http.MethodPatch, Path: base + "/keys", Description: "Update a bound key policy by id."},

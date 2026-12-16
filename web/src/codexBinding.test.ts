@@ -46,11 +46,32 @@ describe("Codex binding selection consumers", () => {
     expect(mergeCodexAccounts(recent, value.ids)[0]).toMatchObject({ selected: true, unconfirmed: true, missing: false });
   });
 
-  it("marks recent-only accounts missing when the host directory succeeded", () => {
-    const options = mergeCodexAccounts(directory, ["auth-old", "auth-b"]);
+  it("marks recent-only non-API-key accounts missing while keeping observed external API keys active", () => {
+    const withApiKey: CodexAuthListResponse = {
+      available: true,
+      source: "host",
+      accounts: [
+        ...directory.accounts,
+        { id: "codex:apikey:1b2d3b0e8438", status: "active", source: "recent" },
+      ],
+    };
+    const options = mergeCodexAccounts(withApiKey, ["auth-old", "auth-b", "codex:apikey:1b2d3b0e8438"]);
     expect(options.find((account) => account.id === "auth-old")).toMatchObject({ selected: true, missing: true, unavailable: true, unconfirmed: true });
     expect(options.find((account) => account.id === "auth-b")).toMatchObject({ selected: true, disabled: true, unconfirmed: false });
     expect(options.find((account) => account.id === "auth-a")).toMatchObject({ unconfirmed: false });
+    expect(options.find((account) => account.id === "codex:apikey:1b2d3b0e8438")).toMatchObject({
+      selected: true, missing: false, unconfirmed: false, externalApiKey: true,
+    });
+  });
+
+  it("includes missing referenced legacy IDs as unchecked removable options when requested", () => {
+    const options = mergeCodexAccounts(directory, [], ["auth-a", "codex-removed.json", "codex:apikey:old123"]);
+    expect(options.find((account) => account.id === "codex-removed.json")).toMatchObject({
+      selected: false, source: "manual", missing: true, unavailable: true, unconfirmed: true, externalApiKey: false,
+    });
+    expect(options.find((account) => account.id === "codex:apikey:old123")).toMatchObject({
+      selected: false, source: "manual", missing: true, unavailable: true, unconfirmed: true, externalApiKey: true,
+    });
   });
 
   it("merges manual entries, trimming empty entries and deduplicating all documented separators", () => {

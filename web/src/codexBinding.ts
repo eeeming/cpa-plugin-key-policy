@@ -11,6 +11,11 @@ export interface CodexAccountOption extends Omit<CodexAuthAccount, "source"> {
   selected: boolean;
   missing: boolean;
   unconfirmed: boolean;
+  externalApiKey?: boolean;
+}
+
+export function isCodexApiKeyId(id: string): boolean {
+  return id.trim().toLowerCase().startsWith("codex:apikey:");
 }
 
 export function normalizeAuthIds(ids: readonly string[]): string[] {
@@ -47,16 +52,22 @@ export function codexBindingPatch(value: CodexBindingValue, manualText = ""): Re
 }
 
 // The directory enriches selection; it never owns or prunes selected IDs.
-export function mergeCodexAccounts(directory: CodexAuthListResponse | null, selectedIds: readonly string[]): CodexAccountOption[] {
+export function mergeCodexAccounts(
+  directory: CodexAuthListResponse | null,
+  selectedIds: readonly string[],
+  referencedIds: readonly string[] = [],
+): CodexAccountOption[] {
   const selected = new Set(normalizeAuthIds(selectedIds));
   const accounts = new Map<string, CodexAccountOption>();
   for (const account of directory?.accounts ?? []) {
     if (!account.id.trim()) continue;
+    const externalApiKey = isCodexApiKeyId(account.id);
     accounts.set(account.id, {
       ...account,
       selected: selected.has(account.id),
-      missing: !!directory?.available && account.source === "recent",
-      unconfirmed: !directory?.available || account.source === "recent",
+      missing: !!directory?.available && account.source === "recent" && !externalApiKey,
+      unconfirmed: !directory?.available || (account.source === "recent" && !externalApiKey),
+      externalApiKey,
     });
   }
   for (const id of selected) {
@@ -68,6 +79,20 @@ export function mergeCodexAccounts(directory: CodexAuthListResponse | null, sele
         missing: true,
         unavailable: true,
         unconfirmed: true,
+        externalApiKey: isCodexApiKeyId(id),
+      });
+    }
+  }
+  for (const id of normalizeAuthIds(referencedIds)) {
+    if (!accounts.has(id)) {
+      accounts.set(id, {
+        id,
+        source: "manual",
+        selected: false,
+        missing: true,
+        unavailable: true,
+        unconfirmed: true,
+        externalApiKey: isCodexApiKeyId(id),
       });
     }
   }
